@@ -1,0 +1,54 @@
+{
+  "id": "godot_4_6",
+  "label": "Godot 4.6",
+  "verified_against": "Godot 4.6.1-stable, modules/gltf/gltf_document.cpp (GLTFDocument::_parse_materials, _parse_meshes, _set_texture_transform_uv1)",
+  "material_extensions": {
+    "KHR_materials_emissive_strength": {"imported": true},
+    "KHR_materials_unlit": {"imported": true},
+    "KHR_materials_pbrSpecularGlossiness": {"imported": true},
+    "KHR_texture_transform": {"imported": true},
+    "KHR_materials_clearcoat": {
+      "imported": false,
+      "hint": "Godot's StandardMaterial3D has a Clearcoat section. Turn it on in Godot after import (or in an external material)."
+    },
+    "KHR_materials_transmission": {
+      "imported": false,
+      "hint": "Godot has no true transmission. The closest is Refraction or Transparency on the StandardMaterial3D, set up in Godot."
+    },
+    "KHR_materials_volume": {
+      "imported": false,
+      "hint": "Godot ignores glTF volume data. Fake thickness/absorption with Refraction or a custom shader in Godot."
+    },
+    "KHR_materials_ior": {
+      "imported": false,
+      "hint": "Godot ignores IOR. Use the Specular slider on the StandardMaterial3D to tune reflections instead."
+    },
+    "KHR_materials_specular": {
+      "imported": false,
+      "hint": "Godot ignores glTF specular. Use the Specular slider (Metallic > Specular) on the StandardMaterial3D."
+    },
+    "KHR_materials_sheen": {
+      "imported": false,
+      "hint": "Godot has no sheen. Rim lighting on the StandardMaterial3D is the closest look."
+    },
+    "KHR_materials_anisotropy": {
+      "imported": false,
+      "hint": "Godot's Anisotropy needs a flowmap texture and is set up in Godot, not imported."
+    }
+  },
+  "texture_transform": {
+    "read_from": "baseColorTexture",
+    "fields": ["offset", "scale"],
+    "applies_to": "every texture on the material (UV1)"
+  },
+  "sampler": {
+    "read_from": "baseColorTexture",
+    "applies_to": "every texture on the material"
+  },
+  "texcoord": "ignored (every texture uses the first UV map)",
+  "occlusion": {"channel": "red", "strength": "ignored"},
+  "alpha": {"BLEND": "Alpha + Depth Pre-Pass", "MASK": "Alpha Scissor"},
+  "missing_factor_default": {"metallic": 1.0, "roughness": 1.0},
+  "vertex_color": "any COLOR_0 turns on Vertex Color > Use as Albedo for the material",
+  "extras": "material extras become metadata named 'extras'"
+}

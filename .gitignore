@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.blend1
+*.blend2
+/build/
+/.tmp/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/settings.local.json

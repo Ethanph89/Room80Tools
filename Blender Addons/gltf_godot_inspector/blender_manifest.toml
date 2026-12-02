@@ -1,0 +1,19 @@
+schema_version = "1.0.0"
+
+id = "gltf_godot_inspector"
+version = "0.1.0"
+name = "Material Export Inspector (glTF to Godot)"
+tagline = "Shows which material settings survive the trip to Godot"
+maintainer = "Room 80"
+type = "add-on"
+website = "https://github.com/Ethanph89/Room80Tools"
+tags = ["Material", "Import-Export", "Game Engine"]
+
+blender_version_min = "5.0.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Write a temporary glTF export to check the exporter output"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "/tests/", "/.git/", "*.blend1"]
