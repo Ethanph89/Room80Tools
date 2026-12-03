@@ -11,6 +11,9 @@
 
   Close Blender before running this, so Blender doesn't overwrite the new settings when it quits.
 
+  If the online tool list can't be reached (for example, new tools that haven't been pushed yet) and this script sits in
+  a copy of the repository, it offers to install the tools built in that copy's releases\blender folder instead.
+
 .EXAMPLE
   Double-click Install-Room80-Blender-Tools.bat
 .EXAMPLE
@@ -74,6 +77,14 @@ function Read-Index([string]$IndexUrl) {
     return Invoke-RestMethod -Uri $IndexUrl -UseBasicParsing
 }
 
+function Get-LocalIndexUrl {
+    # When this script runs from a copy of the repository, the built tools sit next to it.
+    if (-not $PSScriptRoot) { return $null }
+    $local = Join-Path $PSScriptRoot '..\releases\blender\index.json'
+    if (-not (Test-Path $local)) { return $null }
+    return ([uri](Resolve-Path $local).Path).AbsoluteUri
+}
+
 function Invoke-Blender([string]$Exe, [string[]]$Arguments) {
     # Returns Blender's output; prints it if Blender reports a failure.
     $out = & $Exe @Arguments | Out-String
@@ -113,7 +124,21 @@ if (-not $targets.Count) {
 }
 
 Write-Host 'Reading the tool list...'
-$index = Read-Index $Url
+try {
+    $index = Read-Index $Url
+} catch {
+    Write-Host "Couldn't read the tool list at $Url" -ForegroundColor Yellow
+    Write-Host "  ($($_.Exception.Message))" -ForegroundColor DarkGray
+    $localUrl = Get-LocalIndexUrl
+    if (-not $localUrl -or $localUrl -eq $Url) {
+        Write-Host 'Check your internet connection. If it works, the tools may not be published yet: ask whoever maintains them.' -ForegroundColor Red
+        exit 1
+    }
+    Write-Host 'This installer is in a copy of the tools repository, which has its own built tools.'
+    if (-not (Ask 'Install from this folder instead? (Blender takes updates from here until you rerun the installer after the tools are online)' $true)) { exit 1 }
+    $Url = $localUrl
+    $index = Read-Index $Url
+}
 $available = @($index.data | ForEach-Object { $_.id })
 if ($Tools) {
     $missing = $Tools | Where-Object { $available -notcontains $_ }
@@ -141,6 +166,46 @@ foreach ($t in $targets) {
         Write-Host '  added the Room 80 Tools repository'
     } else {
         Write-Host '  repository already added'
+    }
+
+    # Copies of these tools installed from .zip files (e.g. while testing) would clash with the repository ones.
+    $idList = ($ids | ForEach-Object { "'$_'" }) -join ','
+    $pyFind = @"
+import bpy, os
+for repo in bpy.context.preferences.extensions.repos:
+    if repo.module != '$RepoId' and os.path.isdir(repo.directory):
+        for pkg in [$idList]:
+            if os.path.isdir(os.path.join(repo.directory, pkg)):
+                print('DUPLICATE', repo.module, pkg)
+"@
+    $dupes = @()
+    $found = Invoke-Blender $exe @('--background', '--python-exit-code', '1', '--python-expr', $pyFind)
+    foreach ($line in ($found -split "`r?`n")) {
+        if ($line -match '^DUPLICATE (\S+) (\S+)') { $dupes += [pscustomobject]@{ Repo = $Matches[1]; Id = $Matches[2] } }
+    }
+    if ($dupes.Count) {
+        Write-Host "  found copies installed from files: $(($dupes | ForEach-Object { $_.Id }) -join ', ')" -ForegroundColor Yellow
+        if (Ask '  Replace them with the Room 80 repository versions (so they get updates)?' $true) {
+            $pairs = ($dupes | ForEach-Object { "('$($_.Repo)','$($_.Id)')" }) -join ','
+            $pyRemove = @"
+import bpy, os, shutil, addon_utils
+prefs = bpy.context.preferences
+for repo_id, pkg in [$pairs]:
+    repo = next(r for r in prefs.extensions.repos if r.module == repo_id)
+    try:
+        addon_utils.disable('bl_ext.' + repo_id + '.' + pkg, default_set=True)
+    except Exception:
+        pass
+    shutil.rmtree(os.path.join(repo.directory, pkg), ignore_errors=True)
+prefs.is_dirty = True
+bpy.ops.wm.save_userpref()
+"@
+            Invoke-Blender $exe @('--background', '--python-exit-code', '1', '--python-expr', $pyRemove) | Out-Null
+            if ($BlenderExit -ne 0) { throw "Couldn't remove the old copies." }
+            Write-Host '  removed the old copies'
+        } else {
+            Write-Host '  kept them (you may see the tools twice in Blender)' -ForegroundColor Yellow
+        }
     }
 
     $flag = if ($online) { 'True' } else { 'False' }

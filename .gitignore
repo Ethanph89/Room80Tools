@@ -9,3 +9,8 @@ Thumbs.db
 .vscode/
 .idea/
 .claude/settings.local.json
+
+# Godot export preview: imported cache and whatever was dropped in to look at
+examples/godot_preview/.godot/
+examples/godot_preview/drop_glb_here/*
+!examples/godot_preview/drop_glb_here/.gitkeep

@@ -38,9 +38,15 @@ foreach ($addon in $addons) {
     if ($LASTEXITCODE -ne 0) { throw "$id failed validation." }
 
     Get-ChildItem -Path $BlenderReleaseDir -Filter '*.zip' | Where-Object { $_.Name -match "^$([regex]::Escape($id))-\d" } | Remove-Item
-    & $exe --factory-startup --command extension build --source-dir $addon.FullName --output-dir $BlenderReleaseDir | Out-Null
+    $buildArgs = @('--factory-startup', '--command', 'extension', 'build', '--source-dir', $addon.FullName, '--output-dir', $BlenderReleaseDir)
+    $declaresPlatforms = Select-String -Path (Join-Path $addon.FullName 'blender_manifest.toml') -Pattern '^\s*platforms\s*=' -Quiet
+    if ($declaresPlatforms) {
+        # Add-ons that list their platforms (usually because of bundled wheels) get one download per platform.
+        $buildArgs += '--split-platforms'
+    }
+    & $exe @buildArgs | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "$id failed to build." }
-    Write-Host "   built $id-$version.zip"
+    Get-ChildItem -Path $BlenderReleaseDir -Filter "$id-$version*.zip" | ForEach-Object { Write-Host "   built $($_.Name)" }
 }
 
 & $exe --factory-startup --command extension server-generate --repo-dir $BlenderReleaseDir | Out-Null

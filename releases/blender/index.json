@@ -4,10 +4,35 @@
   "data": [
     {
       "schema_version": "1.0.0",
+      "id": "game_collision_tools",
+      "name": "Game Collision Tools",
+      "tagline": "Make game collision in Blender and send it to Godot via glTF",
+      "version": "0.1.1",
+      "type": "add-on",
+      "maintainer": "Room 80",
+      "license": [
+        "SPDX:GPL-3.0-or-later"
+      ],
+      "blender_version_min": "5.0.0",
+      "website": "https://github.com/Ethanph89/Room80Tools",
+      "tags": [
+        "Game Engine",
+        "Physics",
+        "Import-Export"
+      ],
+      "python_versions": [
+        "3"
+      ],
+      "archive_url": "./game_collision_tools-0.1.1.zip",
+      "archive_size": 10194885,
+      "archive_hash": "sha256:d7501ecb2c8aab232464928cb112dfeec4137837eac6902a046e5242fd0e9b53"
+    },
+    {
+      "schema_version": "1.0.0",
       "id": "gltf_godot_inspector",
       "name": "Material Export Inspector (glTF to Godot)",
       "tagline": "Shows which material settings survive the trip to Godot",
-      "version": "0.1.0",
+      "version": "0.2.3",
       "type": "add-on",
       "maintainer": "Room 80",
       "license": [
@@ -23,9 +48,30 @@
         "Import-Export",
         "Game Engine"
       ],
-      "archive_url": "./gltf_godot_inspector-0.1.0.zip",
-      "archive_size": 34725,
-      "archive_hash": "sha256:ca69796e52a2bbeb464ed9cf80c0739c38d97c3b123ad9c2899729225a4867fe"
+      "archive_url": "./gltf_godot_inspector-0.2.3.zip",
+      "archive_size": 65134,
+      "archive_hash": "sha256:8cfd049209ca324913c8afdc20a0715c0b2609282fce5016b783d1c84b809e5f"
+    },
+    {
+      "schema_version": "1.0.0",
+      "id": "uv_unwrap_guide",
+      "name": "UV Unwrap Guide",
+      "tagline": "Step-by-step help to unwrap, check and pack UVs for games",
+      "version": "0.2.0",
+      "type": "add-on",
+      "maintainer": "Room 80",
+      "license": [
+        "SPDX:GPL-3.0-or-later"
+      ],
+      "blender_version_min": "5.0.0",
+      "website": "https://github.com/Ethanph89/Room80Tools",
+      "tags": [
+        "UV",
+        "Mesh"
+      ],
+      "archive_url": "./uv_unwrap_guide-0.2.0.zip",
+      "archive_size": 62497,
+      "archive_hash": "sha256:c4c65abfa6871953a2ae3d00c0806954d294c1546e5555632d97f6b8d5e0eca7"
     }
   ]
 }
