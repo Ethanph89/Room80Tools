@@ -7,7 +7,12 @@ the team.
 
 | Tool | What it does |
 |---|---|
-| [Material Export Inspector](Blender%20Addons/gltf_godot_inspector/README.md) | Shows in the Shader Editor which material settings survive Blender → .glb → Godot 4.6, and how to fix the ones that don't. |
+| [Material Export Inspector](Blender%20Addons/gltf_godot_inspector/README.md) | Shows in the Shader Editor which material settings survive Blender → .glb → Godot 4.6, and fixes them: it builds a Godot-ready copy of the material that's used when you export. |
+| [UV Unwrap Guide](Blender%20Addons/uv_unwrap_guide/README.md) | Walks you through unwrapping the selected mesh for a game, one step at a time: seams, unwrap, checks, packing. |
+| [Game Collision Tools](Blender%20Addons/game_collision_tools/README.md) | Makes and edits game collision in Blender (fitted shapes, convex hulls, concave pieces) and exports it so Godot builds the physics bodies itself. |
+
+**New to the tools?** Try the [Supply Crate walkthrough](examples/supply_crate/WALKTHROUGH.md): take a prop from
+Blender into Godot with its materials fixed and collision added, and compare the result in a preview project.
 
 ## Install the Blender tools
 
