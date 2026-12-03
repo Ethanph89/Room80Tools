@@ -1,0 +1,25 @@
+schema_version = "1.0.0"
+
+id = "game_collision_tools"
+version = "0.1.1"
+name = "Game Collision Tools"
+tagline = "Make game collision in Blender and send it to Godot via glTF"
+maintainer = "Room 80"
+type = "add-on"
+website = "https://github.com/Ethanph89/Room80Tools"
+tags = ["Game Engine", "Physics", "Import-Export"]
+
+blender_version_min = "5.0.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+# CoACD (MIT) powers "Simple concave". Without a matching wheel the add-on
+# still works and falls back to its built-in splitter.
+wheels = [
+  "./wheels/coacd-1.0.14-cp39-abi3-win_amd64.whl",
+  "./wheels/coacd-1.0.14-cp39-abi3-macosx_11_0_arm64.whl",
+  "./wheels/coacd-1.0.14-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+  "./wheels/coacd-1.0.14-cp39-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+]
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "/tests/", "/.git/", "*.blend1"]
