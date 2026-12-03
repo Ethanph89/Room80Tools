@@ -29,6 +29,7 @@ class VerifyResult:
     godot: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     actual: dict = field(default_factory=dict)
+    target: str = ""
 
 
 class _Capture(logging.Handler):
@@ -268,6 +269,8 @@ def run(context, material, obj, report, rules_id=R.DEFAULT):
         view_layer.objects.active = probe
         for lg in loggers:
             lg.addHandler(capture)
+        from . import export_hook
+        export_hook.suspended = True
         ret = bpy.ops.export_scene.gltf(
             filepath=path, check_existing=False, export_format='GLTF_SEPARATE', use_selection=True,
             export_materials='EXPORT', export_animations=False, export_skins=False, export_morph=False,
@@ -284,6 +287,8 @@ def run(context, material, obj, report, rules_id=R.DEFAULT):
     except Exception as exc:
         result.error = f"Export failed: {exc}"
     finally:
+        from . import export_hook
+        export_hook.suspended = False
         for lg in loggers:
             lg.removeHandler(capture)
         if probe is not None:

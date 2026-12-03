@@ -1,5 +1,7 @@
 import bpy
-from bpy.props import BoolProperty, FloatProperty, FloatVectorProperty, IntProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
+
+_SIZES = [(s, f"{s} px", f"{s} × {s} pixels") for s in ("512", "1024", "2048", "4096")]
 
 from .status import COLOR, Status
 
@@ -35,6 +37,18 @@ class GLTFGODOT_AddonPreferences(bpy.types.AddonPreferences):
                              "Outline colour for settings that are exported but ignored by Godot")
     color_lost_export: _color("Lost at export", Status.LOST_EXPORT,
                               "Outline colour for nodes the glTF exporter skips")
+    bake_resolution: EnumProperty(
+        name="Render Bake Size", items=_SIZES, default="1024",
+        description="Size of images made by render baking (procedural textures, bump, mixed shaders)",
+    )
+    bake_samples: IntProperty(
+        name="Render Bake Samples", default=4, min=1, max=64,
+        description="Cycles samples per pixel when render baking. More is smoother but slower",
+    )
+    pixel_max_resolution: EnumProperty(
+        name="Largest Pixel Bake", items=_SIZES[1:], default="2048",
+        description="Images bigger than this are scaled down when baking from pixels",
+    )
 
     def draw(self, context):
         layout = self.layout
@@ -44,6 +58,12 @@ class GLTFGODOT_AddonPreferences(bpy.types.AddonPreferences):
         row = col.row()
         row.prop(self, "badge_size")
         row.prop(self, "line_width")
+        box = layout.box()
+        box.label(text="Fixing")
+        row = box.row()
+        row.prop(self, "bake_resolution")
+        row.prop(self, "bake_samples")
+        box.prop(self, "pixel_max_resolution")
         box = layout.box()
         box.label(text="Colours")
         grid = box.grid_flow(columns=2, even_columns=True)
@@ -60,6 +80,9 @@ class _Defaults:
     color_changed = COLOR[Status.CHANGED]
     color_lost_godot = COLOR[Status.LOST_GODOT]
     color_lost_export = COLOR[Status.LOST_EXPORT]
+    bake_resolution = "1024"
+    bake_samples = 4
+    pixel_max_resolution = "2048"
 
 
 def get():

@@ -414,6 +414,10 @@ def main():
             if leftovers:
                 failures.append(f"cleanup:{mat.name}")
                 print(f"FAIL  cleanup  probe objects left behind: {leftovers}")
+
+        sys.path.insert(0, HERE)
+        import fix_tests
+        failures += fix_tests.main()
     finally:
         addon.unregister()
 

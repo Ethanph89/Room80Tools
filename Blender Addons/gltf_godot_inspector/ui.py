@@ -5,12 +5,18 @@ import time
 import bpy
 from bpy.props import BoolProperty, StringProperty
 
-from . import cache
+from . import cache, fix, verify
 from . import graph as g
-from . import verify
 from .status import EXPLAIN, ICON, LABEL, PROBLEMS, Status
 
 CATEGORY = "Godot Export"
+
+FIX_METHOD = {
+    'pixel': "Fix computes the result from the image pixels (exact, quick).",
+    'render': "Fix render-bakes it with Cycles onto the UV map (takes a few seconds).",
+    'flatten': "Fix merges the shaders into one Principled BSDF, then bakes what's needed.",
+    'settings': "Fix gives every texture the same filtering and repeat.",
+}
 
 
 # --------------------------------------------------------------------------------------------- helpers
@@ -39,7 +45,7 @@ def redraw_all(context):
     if screen is None:
         return
     for area in screen.areas:
-        if area.type in ('NODE_EDITOR', 'PROPERTIES'):
+        if area.type in ('NODE_EDITOR', 'PROPERTIES', 'VIEW_3D'):
             area.tag_redraw()
 
 
@@ -47,7 +53,7 @@ def wrap(layout, context, text, icon='NONE', scale=0.85):
     region = context.region
     width = region.width if region is not None else 320
     ui = context.preferences.system.ui_scale
-    chars = max(20, int((width - 46 * ui) / (6.3 * ui)))
+    chars = max(20, int((width - 50 * ui) / (7.0 * ui)))
     col = layout.column(align=True)
     col.scale_y = scale
     for i, line in enumerate(textwrap.wrap(text, chars) or [""]):
@@ -71,6 +77,10 @@ def _find_node_editor(context, material):
         return None, None, None
     region = next((r for r in area.regions if r.type == 'WINDOW'), None)
     return area, region, area.spaces.active
+
+
+SHORT = {Status.OK: "OK", Status.CHANGED: "Changed", Status.LOST_GODOT: "Lost in Godot",
+         Status.LOST_EXPORT: "Lost at export"}
 
 
 # --------------------------------------------------------------------------------------------- operators
@@ -111,11 +121,102 @@ class GLTFGODOT_OT_focus_nodes(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class GLTFGODOT_OT_fix(bpy.types.Operator):
+    bl_idname = "gltf_godot.fix"
+    bl_label = "Fix for Godot"
+    bl_description = ("Make or update this material's Godot copy with the problem fixed. The copy is used "
+                      "automatically when you export glTF; your original material isn't changed")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    material: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    channel: StringProperty(default="ALL", options={'HIDDEN', 'SKIP_SAVE'})
+
+    def execute(self, context):
+        mat = bpy.data.materials.get(self.material)
+        if mat is None:
+            return {'CANCELLED'}
+        keys = None if self.channel == "ALL" else [self.channel]
+        wm = context.window_manager
+        start = time.perf_counter()
+        wm.progress_begin(0, 1)
+        try:
+            log, errors = fix.fix(context, mat, keys)
+        except fix.FixError as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        finally:
+            wm.progress_end()
+        cache.fix_logs[mat.name_full] = (log, errors)
+        cache.invalidate()
+        redraw_all(context)
+        for line in log:
+            print("Godot fix:", line)
+        if errors:
+            self.report({'WARNING'}, " ".join(errors)[:300])
+        else:
+            self.report({'INFO'}, f"Godot copy ready ({time.perf_counter() - start:.1f}s)")
+        return {'FINISHED'}
+
+
+class GLTFGODOT_OT_remove_copy(bpy.types.Operator):
+    bl_idname = "gltf_godot.remove_copy"
+    bl_label = "Remove Godot Copy"
+    bl_description = "Delete this material's Godot copy and its baked images. Exports go back to the original"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    material: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def execute(self, context):
+        mat = bpy.data.materials.get(self.material)
+        if mat is None:
+            return {'CANCELLED'}
+        fix.remove_copy(mat)
+        cache.fix_logs.pop(mat.name_full, None)
+        cache.invalidate()
+        redraw_all(context)
+        return {'FINISHED'}
+
+
+class GLTFGODOT_OT_move_mapping(bpy.types.Operator):
+    bl_idname = "gltf_godot.move_mapping"
+    bl_label = "Move Mapping into UVs"
+    bl_description = ("Apply the Mapping node's offset, rotation and scale to the mesh's UVs (only the faces using "
+                      "this material) and remove it. Keeps full texture detail; Godot then lines everything up. "
+                      "Changes the mesh: undo with Ctrl+Z")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    material: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(
+            self, event, title="Move Mapping into UVs?",
+            message="This changes the mesh's UVs for faces using this material. Undo with Ctrl+Z.",
+            confirm_text="Move")
+
+    def execute(self, context):
+        mat = bpy.data.materials.get(self.material)
+        if mat is None:
+            return {'CANCELLED'}
+        if context.mode != 'OBJECT':
+            self.report({'WARNING'}, "Switch to Object Mode first")
+            return {'CANCELLED'}
+        try:
+            n = fix.move_mapping_to_uvs(mat)
+        except fix.FixError as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        cache.invalidate()
+        redraw_all(context)
+        self.report({'INFO'}, f"Moved the Mapping into the UVs of {n} mesh(es)")
+        return {'FINISHED'}
+
+
 class GLTFGODOT_OT_verify(bpy.types.Operator):
     bl_idname = "gltf_godot.verify"
     bl_label = "Verify with Exporter"
-    bl_description = ("Export this material with Blender's own glTF exporter (to a temporary folder that is deleted "
-                      "afterwards) and compare the real result with the prediction")
+    bl_description = ("Export what Godot will get (the Godot copy, if it's up to date) with Blender's own glTF "
+                      "exporter, to a temporary folder that is deleted afterwards, and compare it with the "
+                      "prediction")
     bl_options = {'REGISTER'}
 
     material: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
@@ -129,7 +230,13 @@ class GLTFGODOT_OT_verify(bpy.types.Operator):
             return {'CANCELLED'}
         obj = object_for(context, mat)
         report = cache.get_report(mat, obj)
-        result = verify.run(context, mat, obj, report)
+        target = mat
+        if report.copy_fresh and getattr(context.window_manager, "gltf_godot_use_copies", True):
+            target = fix.copy_of(mat)
+        target_report = cache.get_report(target, obj)
+        result = verify.run(context, target, obj, target_report)
+        result.signature = cache.verify_signature(report)
+        result.target = target.name
         cache.verify_results[mat.name_full] = result
         redraw_all(context)
         if result.error:
@@ -172,100 +279,226 @@ class GLTFGODOT_OT_show_material(bpy.types.Operator):
         return {'CANCELLED'}
 
 
+class GLTFGODOT_OT_show_copy(bpy.types.Operator):
+    bl_idname = "gltf_godot.show_copy"
+    bl_label = "Look Inside Godot Copy"
+    bl_description = ("Show the Godot copy in the Shader Editor. It takes this material's place in its slots until "
+                      "you click 'Back'; exports still work as usual meanwhile")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    material: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def execute(self, context):
+        mat = bpy.data.materials.get(self.material)
+        if mat is None:
+            return {'CANCELLED'}
+        obj = object_for(context, mat)
+        if obj is None or not any(s.material == mat for s in obj.material_slots):
+            self.report({'WARNING'}, "No object uses this material")
+            return {'CANCELLED'}
+        try:
+            index = fix.show_copy(mat, obj)
+        except fix.FixError as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        obj.active_material_index = index
+        cache.invalidate()
+        redraw_all(context)
+        return {'FINISHED'}
+
+
+class GLTFGODOT_OT_put_original_back(bpy.types.Operator):
+    bl_idname = "gltf_godot.put_original_back"
+    bl_label = "Put Original Back"
+    bl_description = "Put the original material back in the slots where its Godot copy is"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    material: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})  # the copy or the original
+
+    def execute(self, context):
+        mat = bpy.data.materials.get(self.material)
+        if mat is None:
+            return {'CANCELLED'}
+        copy = mat if fix.is_copy(mat) else fix.copy_of(mat)
+        if copy is None or not fix.put_originals_back(copy):
+            return {'CANCELLED'}
+        cache.invalidate()
+        redraw_all(context)
+        return {'FINISHED'}
+
+
 # --------------------------------------------------------------------------------------------- drawing
 
-def _draw_verify(layout, context, mat, report):
+def _status_line(layout, report):
+    problems = [ch for ch in report.channels if ch.status in PROBLEMS]
+    fixable = [ch for ch in problems if ch.fix]
+    if not problems:
+        if report.copy and report.copy_fresh:
+            layout.label(text="Ready: exports its Godot copy", icon='CHECKMARK')
+        else:
+            layout.label(text="Ready for Godot", icon='CHECKMARK')
+        return problems, fixable
+    text = f"{len(problems)} problem{'s' if len(problems) != 1 else ''}"
+    if fixable:
+        text += f" · {len(fixable)} fixable"
+    else:
+        text += " · not fixable in Blender"
+    worst = max(ch.status for ch in problems)
+    layout.label(text=text, icon=ICON[worst])
+    return problems, fixable
+
+
+def _shared_slot_warning(layout, context, mat, obj, explain):
+    """One material in several slots of an object is almost always a slip, and it breaks render baking."""
+    if obj is None:
+        return
+    slots = [i for i, s in enumerate(obj.material_slots) if s.material == mat]
+    if len(slots) < 2:
+        return
+    listing = " and ".join(str(i + 1) for i in slots)
+    layout.label(text=f"In Slots {listing} of {obj.name}", icon='ERROR')
+    if explain:
+        wrap(layout, context, "Usually a slip: picking a material from the list next to its name replaces the "
+             "current slot's material instead of switching slots. Ctrl+Z undoes it. Otherwise select the slot in "
+             "the Slot drop-down and pick the material it should have.", icon='BLANK1')
+
+
+def _draw_verify(layout, context, mat, report, explain):
     res, fresh = cache.get_verify(mat, report)
     if res is None:
         return
-    box = layout.box()
-    when = time.strftime("%H:%M:%S", time.localtime(res.when))
+    when = time.strftime("%H:%M", time.localtime(res.when))
+    what = "Godot copy" if getattr(res, "target", mat.name) != mat.name else "material"
     if res.error:
-        box.label(text=f"Verify failed ({when})", icon='CANCEL')
-        wrap(box, context, res.error)
+        layout.label(text=f"Verify failed ({when})", icon='CANCEL')
+        wrap(layout, context, res.error)
         return
     if not fresh:
-        box.label(text=f"Last verified {when} — the material changed since", icon='TIME')
+        layout.label(text=f"Verified {when} · changed since", icon='TIME')
     elif res.differences:
-        box.label(text=f"Verified {when}: {len(res.differences)} difference(s)", icon='ERROR')
+        layout.label(text=f"Verified {what} {when} · {len(res.differences)} difference(s)", icon='ERROR')
     else:
-        box.label(text=f"Verified {when}: the real export matches", icon='CHECKMARK')
+        layout.label(text=f"Verified {what} {when} · matches", icon='CHECKMARK')
     for d in res.differences:
-        wrap(box, context, d, icon='DOT')
-    if res.godot:
-        col = box.column(align=True)
-        col.label(text=f"What {report.godot} builds from the real export:")
-        for line in res.godot:
-            wrap(col, context, line, icon='DOT', scale=0.8)
-    if res.warnings:
-        col = box.column(align=True)
-        col.label(text="Exporter warnings:", icon='CONSOLE')
-        for w in res.warnings:
-            wrap(col, context, w, icon='BLANK1', scale=0.8)
-
-
-def draw_report(layout, context, mat, obj, in_node_editor=True, compact=False):
-    report = cache.get_report(mat, obj)
-    if report.error:
+        wrap(layout, context, d, icon='DOT')
+    if explain and res.godot:
         box = layout.box()
-        box.label(text="The inspector hit an error on this material", icon='CANCEL')
-        wrap(box, context, report.error)
+        box.label(text=f"What {report.godot} builds:")
+        for line in res.godot:
+            wrap(box, context, line, icon='DOT', scale=0.8)
+        for w in res.warnings:
+            wrap(box, context, "Exporter: " + w, icon='CONSOLE', scale=0.8)
+
+
+def draw_report(layout, context, mat, obj, in_node_editor=True):
+    report = cache.get_report(mat, obj)
+    wm = context.window_manager
+    explain = getattr(wm, "gltf_godot_explain", False)
+    if report.error:
+        layout.label(text="The inspector hit an error on this material", icon='CANCEL')
+        wrap(layout, context, report.error)
         return
 
-    wm = context.window_manager
+    if report.is_copy:
+        layout.label(text=f"Godot copy of '{report.source}'", icon='INFO')
+        if fix.copy_slots(mat):
+            row = layout.row()
+            row.scale_y = 1.5
+            op = row.operator(GLTFGODOT_OT_put_original_back.bl_idname, text=f"Back to {report.source}",
+                              icon='LOOP_BACK')
+            op.material = mat.name_full
+        wrap(layout, context, "This is what gets exported. It's rebuilt each time you press Fix, so make changes in "
+             "the original.", scale=0.8)
+        return
+
+    problems, fixable = _status_line(layout, report)
+    _shared_slot_warning(layout, context, mat, obj, explain)
+    stale = bool(report.copy) and not report.copy_fresh
+    if fixable or stale:
+        row = layout.row()
+        row.scale_y = 1.5
+        op = row.operator(GLTFGODOT_OT_fix.bl_idname, text="Update Godot Copy" if stale else "Fix All",
+                          icon='SHADERFX')
+        op.material = mat.name_full
+        op.channel = "ALL"
+    if stale and explain:
+        wrap(layout, context, "The material or mesh changed since the Godot copy was made, so exports use the "
+             "original until you update it.", icon='TIME')
+
     row = layout.row(align=True)
     if in_node_editor:
-        row.prop(wm, "gltf_godot_overlay", text="Show on Nodes", icon='OVERLAY', toggle=True)
+        row.prop(wm, "gltf_godot_overlay", text="", icon='OVERLAY')
+    row.prop(wm, "gltf_godot_explain", text="Explain", icon='QUESTION', toggle=True)
     op = row.operator(GLTFGODOT_OT_verify.bl_idname, text="Verify", icon='FILE_REFRESH')
     op.material = mat.name_full
 
-    counts = report.counts()
-    box = layout.box()
-    box.label(text=f"'{mat.name}' in {report.godot}", icon='MATERIAL')
-    col = box.column(align=True)
-    for s in (Status.OK, Status.CHANGED, Status.LOST_GODOT, Status.LOST_EXPORT):
-        sub = col.row()
-        sub.active = counts[s] > 0
-        sub.label(text=f"{counts[s]}  {LABEL[s]}", icon=ICON[s])
-
-    _draw_verify(layout, context, mat, report)
-
+    show_all = getattr(wm, "gltf_godot_show_all", False)
+    col = layout.column(align=True)
     for ch in report.channels:
-        is_problem = ch.status in PROBLEMS
-        if compact and not is_problem:
+        if not (ch.status in PROBLEMS or ch.fixed or show_all):
             continue
-        b = layout.box()
-        row = b.row(align=True)
-        row.label(text=ch.label, icon=ICON[ch.status])
+        box = col.box() if explain else col
+        row = box.row(align=True)
+        row.label(text=ch.label, icon='CHECKMARK' if ch.fixed else ICON[ch.status])
         right = row.row(align=True)
         right.alignment = 'RIGHT'
-        right.label(text=LABEL[ch.status])
-        if ch.focus:
+        right.label(text="Fixed" if ch.fixed else SHORT.get(ch.status, ""))
+        if ch.fix:
+            op = right.operator(GLTFGODOT_OT_fix.bl_idname, text="Fix")
+            op.material = mat.name_full
+            op.channel = ch.key
+        if ch.uv_fix:
+            op = right.operator(GLTFGODOT_OT_move_mapping.bl_idname, text="", icon='UV')
+            op.material = mat.name_full
+        if ch.focus and in_node_editor:
             op = right.operator(GLTFGODOT_OT_focus_nodes.bl_idname, text="", icon='ZOOM_SELECTED')
             op.keys = json.dumps(ch.focus)
             op.material = mat.name_full
-        if ch.summary:
-            wrap(b, context, ch.summary)
-        for f in ch.findings:
-            if f.status == Status.OK:
-                continue
-            wrap(b, context, f.text, icon=ICON[f.status])
-            if f.fix:
-                wrap(b, context, "Fix: " + f.fix, icon='BLANK1')
-    if compact and report.problem_count == 0:
-        layout.label(text="Everything reaches Godot.", icon='CHECKMARK')
+        if explain:
+            if ch.summary:
+                wrap(box, context, ch.summary)
+            for f in ch.findings:
+                if f.status in (Status.OK, Status.UNUSED):
+                    continue
+                wrap(box, context, f.text, icon=ICON[f.status])
+                if f.fix and not ch.fix:
+                    wrap(box, context, "Tip: " + f.fix, icon='BLANK1')
+            if ch.fix:
+                wrap(box, context, FIX_METHOD.get(ch.fix, ""), icon='SHADERFX')
+            elif ch.nofix:
+                wrap(box, context, ch.nofix, icon='INFO')
+            if ch.uv_fix:
+                wrap(box, context, "Or use the UV button: move the Mapping into the mesh's UVs (keeps full "
+                     "detail, changes the mesh).", icon='UV')
+    sub = layout.row()
+    sub.prop(wm, "gltf_godot_show_all", text="Show all inputs", emboss=False,
+             icon='DISCLOSURE_TRI_DOWN' if show_all else 'DISCLOSURE_TRI_RIGHT')
 
-    if report.notes:
-        b = layout.box()
-        b.label(text="Good to know", icon='INFO')
-        for n in report.notes:
-            wrap(b, context, n.text, icon='DOT')
-            if n.fix:
-                wrap(b, context, n.fix, icon='BLANK1')
+    _draw_verify(layout, context, mat, report, explain)
 
-    if not compact:
-        b = layout.box()
-        col = b.column(align=True)
+    if report.copy:
+        row = layout.row(align=True)
+        row.label(text=report.copy, icon='MATERIAL')
+        op = row.operator(GLTFGODOT_OT_show_copy.bl_idname, text="", icon='HIDE_OFF')
+        op.material = mat.name_full
+        op = row.operator(GLTFGODOT_OT_remove_copy.bl_idname, text="", icon='TRASH')
+        op.material = mat.name_full
+        if explain:
+            log, errors = cache.fix_logs.get(mat.name_full, ([], []))
+            for line in log:
+                wrap(layout, context, line, icon='DOT', scale=0.8)
+            for line in errors:
+                wrap(layout, context, line, icon='ERROR', scale=0.8)
+
+    if explain:
+        if report.notes:
+            box = layout.box()
+            for n in report.notes:
+                wrap(box, context, n.text, icon='INFO')
+                if n.fix:
+                    wrap(box, context, n.fix, icon='BLANK1')
+        box = layout.box()
+        col = box.column(align=True)
         col.scale_y = 0.8
         for s in (Status.OK, Status.CHANGED, Status.LOST_GODOT, Status.LOST_EXPORT):
             col.label(text=f"{LABEL[s]}: {EXPLAIN[s]}", icon=ICON[s])
@@ -290,7 +523,7 @@ class GLTFGODOT_PT_scene_check(bpy.types.Panel):
     bl_space_type = 'NODE_EDITOR'
     bl_region_type = 'UI'
     bl_category = CATEGORY
-    bl_label = "All Materials in View Layer"
+    bl_label = "All Materials"
     bl_options = {'DEFAULT_CLOSED'}
 
     @classmethod
@@ -300,33 +533,41 @@ class GLTFGODOT_PT_scene_check(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        seen = {}
+        seen, shown = {}, {}
         for obj in context.view_layer.objects:
             for slot in obj.material_slots:
-                if slot.material is not None and slot.material.name_full not in seen:
-                    seen[slot.material.name_full] = (slot.material, obj)
-        if not seen:
+                m = slot.material
+                if m is None:
+                    continue
+                if fix.is_copy(m):
+                    shown.setdefault(m.name_full, m)
+                elif m.name_full not in seen:
+                    seen[m.name_full] = (m, obj)
+        if not seen and not shown:
             layout.label(text="No materials on visible objects.")
             return
+        col = layout.column(align=True)
+        for copy in shown.values():
+            # A copy on show ("look inside"): its original isn't in the slot right now.
+            row = col.row(align=True)
+            row.label(text=fix.source_of(copy).name, icon='HIDE_OFF')
+            sub = row.row(align=True)
+            sub.alignment = 'RIGHT'
+            sub.label(text="showing copy")
+            op = sub.operator(GLTFGODOT_OT_put_original_back.bl_idname, text="", icon='LOOP_BACK')
+            op.material = copy.name_full
         rows = []
         for mat, obj in seen.values():
             rep = cache.get_report(mat, obj)
             rows.append((rep.worst if not rep.error else Status.LOST_EXPORT, mat, rep))
         rows.sort(key=lambda r: (-int(r[0]), r[1].name.lower()))
-        col = layout.column(align=True)
         for status, mat, rep in rows[:80]:
             row = col.row(align=True)
-            counts = rep.counts() if not rep.error else {}
-            parts = []
-            lost = counts.get(Status.LOST_EXPORT, 0) + counts.get(Status.LOST_GODOT, 0)
-            if lost:
-                parts.append(f"{lost} lost")
-            if counts.get(Status.CHANGED):
-                parts.append(f"{counts[Status.CHANGED]} changed")
-            row.label(text=mat.name, icon=ICON[status] if status in ICON else 'MATERIAL')
+            n = rep.problem_count if not rep.error else 0
+            row.label(text=mat.name, icon=ICON.get(status, 'MATERIAL'))
             sub = row.row(align=True)
             sub.alignment = 'RIGHT'
-            sub.label(text=", ".join(parts) if parts else ("error" if rep.error else "OK"))
+            sub.label(text="error" if rep.error else (f"{n} problem{'s' if n != 1 else ''}" if n else "OK"))
             op = sub.operator(GLTFGODOT_OT_show_material.bl_idname, text="", icon='RESTRICT_SELECT_OFF')
             op.material = mat.name_full
         if len(rows) > 80:
@@ -346,8 +587,21 @@ class GLTFGODOT_PT_material_props(bpy.types.Panel):
 
     def draw(self, context):
         mat = context.material
-        draw_report(self.layout, context, mat, object_for(context, mat), in_node_editor=False, compact=True)
-        self.layout.label(text="Full details: Shader Editor > sidebar (N) > Godot Export", icon='INFO')
+        report = cache.get_report(mat, object_for(context, mat))
+        layout = self.layout
+        if report.is_copy:
+            layout.label(text=f"Godot copy of '{report.source}'", icon='INFO')
+            return
+        _problems, fixable = _status_line(layout, report)
+        stale = bool(report.copy) and not report.copy_fresh
+        if fixable or stale:
+            row = layout.row()
+            row.scale_y = 1.3
+            op = row.operator(GLTFGODOT_OT_fix.bl_idname, text="Update Godot Copy" if stale else "Fix All",
+                              icon='SHADERFX')
+            op.material = mat.name_full
+            op.channel = "ALL"
+        layout.label(text="Details: Shader Editor > sidebar (N) > Godot Export", icon='INFO')
 
 
 def _header(self, context):
@@ -357,14 +611,19 @@ def _header(self, context):
     self.layout.prop(context.window_manager, "gltf_godot_overlay", text="Godot", icon='OVERLAY')
 
 
-def _overlay_update(_self, context):
+def _redraw_update(_self, context):
     redraw_all(context)
 
 
 classes = (
     GLTFGODOT_OT_focus_nodes,
+    GLTFGODOT_OT_fix,
+    GLTFGODOT_OT_remove_copy,
+    GLTFGODOT_OT_move_mapping,
     GLTFGODOT_OT_verify,
     GLTFGODOT_OT_show_material,
+    GLTFGODOT_OT_show_copy,
+    GLTFGODOT_OT_put_original_back,
     GLTFGODOT_PT_node_inspector,
     GLTFGODOT_PT_scene_check,
     GLTFGODOT_PT_material_props,
@@ -374,17 +633,24 @@ classes = (
 def register():
     for c in classes:
         bpy.utils.register_class(c)
-    bpy.types.WindowManager.gltf_godot_overlay = BoolProperty(
+    wm = bpy.types.WindowManager
+    wm.gltf_godot_overlay = BoolProperty(
         name="Godot Export Overlay",
         description="Outline shader nodes by whether they make it to Godot through a glTF export",
-        default=True,
-        update=_overlay_update,
-    )
+        default=True, update=_redraw_update)
+    wm.gltf_godot_explain = BoolProperty(
+        name="Explain", description="Show why each input is changed or lost, and what Fix will do",
+        default=False, update=_redraw_update)
+    wm.gltf_godot_show_all = BoolProperty(
+        name="Show All Inputs", description="Also list the inputs that already reach Godot",
+        default=False, update=_redraw_update)
     bpy.types.NODE_HT_header.append(_header)
 
 
 def unregister():
     bpy.types.NODE_HT_header.remove(_header)
-    del bpy.types.WindowManager.gltf_godot_overlay
+    for name in ("gltf_godot_overlay", "gltf_godot_explain", "gltf_godot_show_all"):
+        if hasattr(bpy.types.WindowManager, name):
+            delattr(bpy.types.WindowManager, name)
     for c in reversed(classes):
         bpy.utils.unregister_class(c)

@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "gltf_godot_inspector"
-version = "0.1.0"
+version = "0.2.3"
 name = "Material Export Inspector (glTF to Godot)"
 tagline = "Shows which material settings survive the trip to Godot"
 maintainer = "Room 80"

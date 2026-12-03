@@ -38,6 +38,9 @@ class Finding:
     status: Status
     text: str
     fix: str = ""
+    # What kind of problem: node (bake fixes it), colorspace, mapping, sampler, image (fix the file),
+    # godot (Godot's importer ignores it), gltf (no glTF equivalent), structure, info.
+    cat: str = "node"
 
 
 @dataclass
@@ -49,12 +52,22 @@ class Channel:
     findings: list = field(default_factory=list)
     used: list = field(default_factory=list)      # [(node_key, [container keys])]
     ignored: list = field(default_factory=list)   # [(node_key, [container keys], reason)]
+    fixed: bool = False      # resolved in the material's up-to-date Godot copy
+    fix: str = ""            # how "Fix" would resolve it: 'pixel', 'render', 'flatten', 'settings' ('' = can't)
+    nofix: str = ""          # why it can't be fixed from Blender
+    uv_fix: bool = False     # "Move Mapping into UVs" is available
 
-    def add(self, status, text, fix=""):
+    def add(self, status, text, fix="", cat=None):
         if any(f.text == text for f in self.findings):
             return
-        self.findings.append(Finding(status, text, fix))
+        if cat is None:
+            cat = {Status.LOST_GODOT: 'godot', Status.INFO: 'info'}.get(status, 'node')
+        self.findings.append(Finding(status, text, fix, cat))
         self.status = worst(self.status, status)
+
+    @property
+    def problem_cats(self):
+        return {f.cat for f in self.findings if f.status in PROBLEMS}
 
     @property
     def focus(self):
@@ -82,6 +95,12 @@ class Report:
     marks: dict = field(default_factory=dict)
     prediction: dict = field(default_factory=dict)
     error: str = ""
+    is_copy: bool = False          # this material is a generated Godot copy
+    source: str = ""               # for a copy: the original material's name
+    copy: str = ""                 # for an original: its Godot copy's name ('' if none)
+    copy_fresh: bool = False       # the copy matches the original's current nodes and mesh
+    copy_open: int = 0             # problems still left in the (fresh) copy
+    textures: list = field(default_factory=list)  # [(channel key, image name, transform or None, uv or None)]
 
     def mark(self, key, status, reason="", channel=None):
         m = self.marks.get(key)
@@ -391,17 +410,18 @@ def _peel_alpha_clip(cur, used):
 def _mapping_transform(ch, node):
     if node.vector_type == 'NORMAL':
         ch.add(Status.CHANGED, "The Mapping node is set to 'Normal', which the exporter can't convert, so Godot gets "
-               "the texture without this Mapping.", "Set the Mapping node's type to Point.")
+               "the texture without this Mapping.", "Set the Mapping node's type to Point.", cat='mapping')
         return None
     rot = node.inputs['Rotation'].default_value
     if abs(rot[0]) > 1e-6 or abs(rot[1]) > 1e-6:
         ch.add(Status.CHANGED, "The Mapping node rotates around X or Y. Only rotation around Z can be exported, so the "
-               "exporter drops this whole Mapping.", "Only use the Z rotation on Mapping nodes for textures.")
+               "exporter drops this whole Mapping.", "Only use the Z rotation on Mapping nodes for textures.",
+               cat='mapping')
         return None
     for name in ('Location', 'Rotation', 'Scale'):
         if g.first_link(node.inputs[name]) is not None:
             ch.add(Status.CHANGED, f"The Mapping node's {name} is driven by other nodes. Only typed-in values export, "
-                   "so Godot gets the typed-in value.", "Type the value into the Mapping node instead.")
+                   "so Godot gets the typed-in value.", "Type the value into the Mapping node instead.", cat='mapping')
     loc = node.inputs['Location'].default_value
     scale = node.inputs['Scale'].default_value
     offset = (0.0, 0.0) if node.vector_type == 'VECTOR' else (loc[0], loc[1])
@@ -450,12 +470,13 @@ def _check_image(ch, kind, img_visit):
         path = bpy.path.abspath(im.filepath, library=im.library)
         if not path or not os.path.exists(path):
             ch.add(Status.LOST_EXPORT, f"The file for image '{name}' can't be found on disk, so it can't be exported.",
-                   "Re-link the image (Image Editor > Image > Replace) or pack it into the .blend.")
+                   "Re-link the image (Image Editor > Image > Replace) or pack it into the .blend.", cat='image')
     if im.source in ('FILE', 'TILED'):
         fmt = im.file_format
         if fmt in ('OPEN_EXR', 'OPEN_EXR_MULTILAYER', 'HDR'):
             ch.add(Status.CHANGED, f"'{name}' is an HDR image. The exporter converts it to PNG, so brightness above "
-                   "1.0 is clipped.", "Use an 8-bit PNG for game textures, or keep HDR images out of glTF.")
+                   "1.0 is clipped.", "Use an 8-bit PNG for game textures, or keep HDR images out of glTF.",
+                   cat='image')
         elif fmt not in ('PNG', 'JPEG', 'WEBP'):
             ch.add(Status.INFO, f"'{name}' is a {fmt} file. The exporter converts it to PNG, which makes exporting "
                    "slower.", "Save the image as PNG to skip the conversion.")
@@ -464,18 +485,18 @@ def _check_image(ch, kind, img_visit):
         if kind in COLOR_KINDS and is_data:
             ch.add(Status.CHANGED, f"'{name}' is set to {im.colorspace_settings.name}, but Godot treats {ch.label} "
                    "textures as sRGB color, so it will look different in Godot.",
-                   "Set the Image Texture node's Color Space to sRGB.")
+                   "Set the Image Texture node's Color Space to sRGB.", cat='colorspace')
         if kind in DATA_KINDS and not is_data:
             ch.add(Status.CHANGED, f"'{name}' is set to the '{im.colorspace_settings.name}' color space. Blender "
                    f"converts its values before using them, but Godot reads the raw values for {ch.label}, so it "
-                   "will look different.", "Set the Image Texture node's Color Space to Non-Color.")
+                   "will look different.", "Set the Image Texture node's Color Space to Non-Color.", cat='colorspace')
     if node.projection != 'FLAT':
         ch.add(Status.CHANGED, f"'{name}' uses {node.projection.title()} projection, which isn't exported. Godot maps "
                "the image using the UV map instead.",
                "Use Flat projection with a UV map, or use Triplanar on the material in Godot.")
     if node.extension == 'CLIP':
         ch.add(Status.CHANGED, f"'{name}' uses Clip extension, which glTF doesn't have. It becomes Extend.",
-               "Use Repeat or Extend.")
+               "Use Repeat or Extend.", cat='sampler')
 
 
 def trace(ctx, ch, socket, stack, kind, check_colorspace=True):
@@ -542,7 +563,7 @@ def trace(ctx, ch, socket, stack, kind, check_colorspace=True):
     img = next((v for v in visits if v.node.type == 'TEX_IMAGE'), None)
     if img is not None and img.node.image is None:
         ch.add(Status.LOST_EXPORT, f"The Image Texture node '{g.label(img.node)}' has no image picked, so no texture "
-               f"is exported for {ch.label}.", "Pick an image in that node, or delete it.")
+               f"is exported for {ch.label}.", "Pick an image in that node, or delete it.", cat='image')
         t.empty_image = True
         img = None
     if img is not None:
@@ -799,7 +820,7 @@ def _extension_channel(ctx, bsdf, stack, key, label, trigger_name, others, ext, 
     else:
         ch.summary = "Can't be exported (only a plain value or an image texture can)."
         ch.add(Status.LOST_EXPORT, f"Only a typed-in value or an image texture can be exported for {label}. This "
-               "setup is skipped.", R.hint(ctx.rules, ext))
+               "setup is skipped.", R.hint(ctx.rules, ext), cat='gltf')
         ch.status = Status.LOST_EXPORT
     return ch
 
@@ -812,7 +833,7 @@ def _unsupported(ctx, bsdf, stack, key, label, socket_name, neutral, why, fix):
     trace(ctx, ch, s, stack, 'scalar')
     ctx.use_node(ch, bsdf, stack)
     ch.summary = "Not part of glTF, so it's dropped on export."
-    ch.add(Status.LOST_EXPORT, why, fix)
+    ch.add(Status.LOST_EXPORT, why, fix, cat='gltf')
     ch.status = Status.LOST_EXPORT
     return ch
 
@@ -872,7 +893,7 @@ def _principled_channels(ctx, bv, emission_visit):
             ior.summary = "Only exported together with Transmission or Specular, so it's dropped."
             ior.add(Status.LOST_EXPORT, "IOR is only exported alongside Transmission, Volume or Specular, and only "
                     "as a typed-in value, so it's dropped here. Godot ignores IOR anyway.",
-                    R.hint(ctx.rules, "KHR_materials_ior"))
+                    R.hint(ctx.rules, "KHR_materials_ior"), cat='gltf')
             ior.status = Status.LOST_EXPORT
         chans.append(ior)
 
@@ -930,10 +951,11 @@ def _godot_texture_pass(ctx):
     godot_repeat = (base.extension in ('REPEAT', 'MIRROR')) if base is not None else True
     if base is not None and base.transform and abs(base.transform["rotation"]) > 1e-6:
         base.channel.add(Status.CHANGED, "This texture's Mapping rotates it. Godot ignores texture rotation, so it "
-                         "appears unrotated in Godot.", "Rotate the UVs instead of using a Mapping rotation.")
+                         "appears unrotated in Godot.", "Rotate the UVs instead of using a Mapping rotation.",
+                         cat='mapping')
     if base is not None and base.extension == 'MIRROR':
         base.channel.add(Status.CHANGED, "Godot doesn't import mirrored repeat. The texture repeats normally.",
-                         "Mirror the UVs instead.")
+                         "Mirror the UVs instead.", cat='sampler')
 
     def same_tf(a):
         a = a or ident
@@ -952,17 +974,19 @@ def _godot_texture_pass(ctx):
             else:
                 msg = (f"Godot only reads Mapping from a Base Color texture, and there isn't one, so the Mapping on "
                        f"'{tex.image}' is ignored.")
-            tex.channel.add(Status.CHANGED, msg, "Use the same Mapping (or none) on every texture of the material.")
+            tex.channel.add(Status.CHANGED, msg, "Use the same Mapping (or none) on every texture of the material.",
+                            cat='mapping')
         if tex.filter != godot_filter:
             src = "the Base Color texture" if base is not None else "its default"
             tex.channel.add(Status.CHANGED, f"Godot uses one texture filter per material, taken from {src}, so "
                             f"'{tex.image}' is filtered as {godot_filter.title()} instead of "
-                            f"{tex.filter.title()}.", "Use the same Interpolation on every Image Texture node.")
+                            f"{tex.filter.title()}.", "Use the same Interpolation on every Image Texture node.",
+                            cat='sampler')
         repeat = tex.extension in ('REPEAT', 'MIRROR')
         if repeat != godot_repeat:
             tex.channel.add(Status.CHANGED, f"Godot uses one repeat setting per material, taken from the Base Color "
                             f"texture, so '{tex.image}' {'repeats' if godot_repeat else 'stops repeating'} in Godot.",
-                            "Use the same Extension mode on every Image Texture node.")
+                            "Use the same Extension mode on every Image Texture node.", cat='sampler')
 
     uvs = {t.uv for t in textures if t.uv}
     first_uv = None
@@ -973,7 +997,7 @@ def _godot_texture_pass(ctx):
         if tex.uv and ((first_uv and tex.uv != first_uv) or len(uvs) > 1):
             tex.channel.add(Status.CHANGED, f"'{tex.image}' uses the UV map '{tex.uv}'. Godot ignores which UV map a "
                             "texture asks for and uses the first UV map for every texture.",
-                            "Use one UV map for all textures (put lightmap UVs second).")
+                            "Use one UV map for all textures (put lightmap UVs second).", cat='mapping')
 
 
 def _material_notes(ctx):
@@ -1019,7 +1043,6 @@ def _shader_structure(ctx, surface_visits, chosen):
             else:
                 keep = f"'{g.label(chosen.node)}'" if chosen is not None else "one shader"
                 reason = f"glTF can't mix or add shaders. Only {keep} is exported; '{lbl}' is skipped."
-            ctx.rep.mark(ctx.key(n), Status.LOST_EXPORT, reason)
             ch = ch or Channel('shader', "Shader")
             ch.add(Status.CHANGED, reason, "Combine everything into a single Principled BSDF, or bake the result.")
             ch.ignored.append((ctx.key(n), ctx.containers(v), reason))
@@ -1051,7 +1074,27 @@ def _exporter_order(visit):
 
 # --------------------------------------------------------------------------------------------- entry point
 
-def analyze(material, obj=None, rules_id=R.DEFAULT):
+def exported_shader(material):
+    """What the exporter reads: dict(out, surface_visits, principled (in exporter order), emissions, backgrounds)."""
+    tree = material.node_tree
+    info = {"out": None, "surface_visits": [], "principled": [], "emissions": [], "backgrounds": []}
+    if tree is None:
+        return info
+    out = next((n for n in tree.nodes if n.type == 'OUTPUT_MATERIAL' and n.is_active_output), None)
+    info["out"] = out
+    surface = out.inputs.get('Surface') if out is not None else None
+    if surface is None:
+        return info
+    visits = g.dfs(surface)
+    shaders = [v for v in visits if v.out is not None and v.out.type == 'SHADER' and not v.node.mute]
+    info["surface_visits"] = visits
+    info["principled"] = sorted((v for v in shaders if v.node.type == 'BSDF_PRINCIPLED'), key=_exporter_order)
+    info["emissions"] = [v for v in shaders if v.node.type == 'EMISSION']
+    info["backgrounds"] = [v for v in shaders if v.node.type == 'BACKGROUND']
+    return info
+
+
+def analyze(material, obj=None, rules_id=R.DEFAULT, fixed=frozenset()):
     rules = R.load(rules_id)
     ctx = _Ctx(material, obj, rules)
     rep = ctx.rep
@@ -1059,7 +1102,7 @@ def analyze(material, obj=None, rules_id=R.DEFAULT):
     if tree is None:
         rep.shading = "NONE"
         ch = Channel('shader', "Shader", summary="No shader nodes, so Godot gets a default white material.")
-        ch.add(Status.LOST_EXPORT, "This material has no shader nodes.", "Add a Principled BSDF.")
+        ch.add(Status.LOST_EXPORT, "This material has no shader nodes.", "Add a Principled BSDF.", cat='structure')
         rep.channels.append(ch)
         rep.prediction = ctx.pred
         return rep
@@ -1071,7 +1114,7 @@ def analyze(material, obj=None, rules_id=R.DEFAULT):
         rep.shading = "NONE"
         ch = Channel('shader', "Shader", summary="Nothing is connected to the Material Output's Surface.")
         ch.add(Status.LOST_EXPORT, "No shader reaches the active Material Output, so Godot gets a default white "
-               "material.", "Connect a Principled BSDF to the Material Output's Surface input.")
+               "material.", "Connect a Principled BSDF to the Material Output's Surface input.", cat='structure')
         rep.channels.append(ch)
         rep.prediction = ctx.pred
         _material_notes(ctx)
@@ -1157,7 +1200,7 @@ def analyze(material, obj=None, rules_id=R.DEFAULT):
         if sock is None or g.first_link(sock) is None:
             continue
         ch = Channel(name.lower(), label, summary="Dropped on export.")
-        ch.add(Status.LOST_EXPORT, why, fix)
+        ch.add(Status.LOST_EXPORT, why, fix, cat='gltf')
         for v in g.dfs(sock):
             ctx.ignore(ch, v, why)
         rep.channels.append(ch)
@@ -1165,27 +1208,43 @@ def analyze(material, obj=None, rules_id=R.DEFAULT):
     _godot_texture_pass(ctx)
     _material_notes(ctx)
 
+    # Inputs that the material's up-to-date Godot copy already resolves.
+    for ch in rep.channels:
+        if ch.key in fixed and ch.status in PROBLEMS:
+            ch.fixed = True
+            ch.status = Status.OK
+            ch.summary = "Fixed in the Godot copy."
+    baked_away = 'shader' in fixed
+
     # Node marks: channels first, then anything still unmarked that feeds the output.
     for ch in rep.channels:
         for key, containers in ch.used:
-            rep.mark(key, ch.status, f"{ch.label}: {ch.summary}" if ch.summary else ch.label, channel=ch.label)
+            reason = "Fixed in the Godot copy." if ch.fixed else (
+                f"{ch.label}: {ch.summary}" if ch.summary else ch.label)
+            rep.mark(key, ch.status, reason, channel=ch.label)
             for ck in containers:
                 rep.mark(ck, ch.status, f"Contains nodes used for {ch.label}.", channel=ch.label)
         for key, containers, reason in ch.ignored:
-            rep.mark(key, Status.LOST_EXPORT, reason)
+            status = Status.OK if ch.fixed else Status.LOST_EXPORT
+            reason = "Baked into the Godot copy." if ch.fixed else reason
+            rep.mark(key, status, reason)
             for ck in containers:
-                rep.mark(ck, Status.LOST_EXPORT, "Contains nodes the exporter skips.")
+                rep.mark(ck, status, "Contains nodes baked into the Godot copy." if ch.fixed
+                         else "Contains nodes the exporter skips.")
     for key, containers in connected.items():
         if key not in rep.marks:
-            reason = "Nothing the glTF exporter reads depends on this node, so Godot never sees it."
-            rep.mark(key, Status.LOST_EXPORT, reason)
+            status = Status.OK if baked_away else Status.LOST_EXPORT
+            reason = "Baked into the Godot copy." if baked_away else \
+                "Nothing the glTF exporter reads depends on this node, so Godot never sees it."
+            rep.mark(key, status, reason)
             for ck in containers:
-                rep.mark(ck, Status.LOST_EXPORT, "Contains nodes the exporter skips.")
+                rep.mark(ck, status, reason)
     if out is not None:
         rep.marks.pop(ctx.key(out), None)
 
     ctx.pred["ext"] = tuple(sorted(ctx.ext))
     rep.prediction = ctx.pred
+    rep.textures = [(t.channel.key, t.image, t.transform, t.uv) for t in ctx.textures]
     return rep
 
 

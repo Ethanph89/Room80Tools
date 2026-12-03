@@ -84,6 +84,9 @@ def _badge(x, y, text, color, size, ui):
 
 
 def badge_text(mark):
+    fixed = any(r.startswith(("Fixed", "Baked into", "Contains nodes baked")) for r in mark.reasons)
+    if fixed and mark.status == Status.OK:
+        return "Fixed"
     if len(mark.channels) > 1:
         lost = sum(1 for _c, s in mark.channels if s in (Status.LOST_EXPORT, Status.LOST_GODOT))
         changed = sum(1 for _c, s in mark.channels if s == Status.CHANGED)
